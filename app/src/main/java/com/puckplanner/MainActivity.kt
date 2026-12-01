@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SportsHockey
 import androidx.compose.material.icons.filled.ShowChart
@@ -45,7 +45,10 @@ private val Ice = Color(0xFFEAF1F7)
 private val Muted = Color(0xFF9DB0C3)
 private val Green = Color(0xFF23A47A)
 private val Gold = Color(0xFFE0A33A)
-private val Red = Color(0xFFE06A6A)
+private val SkipRed = Color(0xFFE04444)
+private const val SKIP = "SKIP"
+private const val ASSISTS = "ASSISTS"
+private const val LINES = "LINE COMBOS"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,15 +65,32 @@ data class Game(
     val state: String
 )
 
+private data class SkippedTeam(
+    val gameId: String,
+    val team: String,
+    val opponent: String,
+    val isAway: Boolean
+)
+
 private class LocalStore(context: Context) {
     private val prefs = context.getSharedPreferences("puck_planner", Context.MODE_PRIVATE)
 
-    fun classifications(gameId: String): Set<String> =
-        prefs.getStringSet("game_$gameId", emptySet())?.toSet() ?: emptySet()
-
-    fun setClassifications(gameId: String, values: Set<String>) {
-        prefs.edit().putStringSet("game_$gameId", values.toSet()).apply()
+    // Per-team values take precedence. Existing game-level classifications are used as
+    // a one-time-compatible fallback so an app update does not discard earlier choices.
+    fun teamClassifications(gameId: String, team: String): Set<String> {
+        val key = teamKey(gameId, team)
+        if (prefs.contains(key)) return prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+        return prefs.getStringSet("game_$gameId", emptySet())?.toSet() ?: emptySet()
     }
+
+    fun setTeamClassifications(gameId: String, team: String, values: Set<String>) {
+        val key = teamKey(gameId, team)
+        prefs.edit().apply {
+            if (values.isEmpty()) remove(key) else putStringSet(key, values.toSet())
+        }.apply()
+    }
+
+    private fun teamKey(gameId: String, team: String) = "team_${gameId}_${team}"
 
     fun profit(date: String): String = prefs.getString("profit_$date", "") ?: ""
 
@@ -91,7 +111,7 @@ private class LocalStore(context: Context) {
 @Composable
 private fun PuckPlannerApp(context: Context) {
     val store = remember { LocalStore(context) }
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var games by remember { mutableStateOf<List<Game>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -147,9 +167,7 @@ private fun PuckPlannerApp(context: Context) {
                 }
             }
         ) { padding ->
-            Column(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
-            ) {
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -191,6 +209,21 @@ private fun ScheduleScreen(
     onClassificationChanged: () -> Unit,
     version: Int
 ) {
+    val activeGames = games.filter { game ->
+        SKIP !in store.teamClassifications(game.id, game.away) ||
+            SKIP !in store.teamClassifications(game.id, game.home)
+    }
+    val skippedTeams = games.flatMap { game ->
+        buildList {
+            if (SKIP in store.teamClassifications(game.id, game.away)) {
+                add(SkippedTeam(game.id, game.away, game.home, true))
+            }
+            if (SKIP in store.teamClassifications(game.id, game.home)) {
+                add(SkippedTeam(game.id, game.home, game.away, false))
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { onDateChange(date.minusDays(1)) }) { Text("‹", color = Ice, fontSize = 30.sp) }
@@ -203,7 +236,7 @@ private fun ScheduleScreen(
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            LegendChip("SKIP", Muted)
+            LegendChip("SKIP", SkipRed)
             LegendChip("ASSISTS", Green)
             LegendChip("LINE COMBOS", Gold)
         }
@@ -225,14 +258,28 @@ private fun ScheduleScreen(
             }
             else -> LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 18.dp)
+                contentPadding = PaddingValues(bottom = 20.dp)
             ) {
                 item {
-                    Text("${games.size} GAMES", color = Muted, fontSize = 11.sp, letterSpacing = 1.4.sp)
+                    Text("${activeGames.size} ACTIVE GAMES", color = Muted, fontSize = 11.sp, letterSpacing = 1.4.sp)
                 }
-                items(games, key = { it.id }) { game ->
-                    key(version) {
-                        GameCard(game, store, onClassificationChanged)
+                if (activeGames.isEmpty()) {
+                    item { Text("All teams have been skipped.", color = Muted, fontSize = 12.sp) }
+                }
+                items(activeGames, key = { "active_${it.id}" }) { game ->
+                    key(version) { GameCard(game, store, onClassificationChanged, showOnlyActiveTeams = true) }
+                }
+                if (skippedTeams.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("SKIPPED GAMES", color = SkipRed, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.3.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("${skippedTeams.size}", color = Muted, fontSize = 11.sp)
+                        }
+                    }
+                    items(skippedTeams, key = { "skip_${it.gameId}_${it.team}" }) { skipped ->
+                        SkippedTeamCard(skipped, store, onClassificationChanged)
                     }
                 }
             }
@@ -252,14 +299,15 @@ private fun LegendChip(label: String, color: Color) {
 }
 
 @Composable
-private fun GameCard(game: Game, store: LocalStore, onChanged: () -> Unit) {
-    var selected by remember(game.id) { mutableStateOf(store.classifications(game.id)) }
+private fun GameCard(game: Game, store: LocalStore, onChanged: () -> Unit, showOnlyActiveTeams: Boolean) {
     val timeText = remember(game.startUtc) {
         try {
             OffsetDateTime.parse(game.startUtc).atZoneSameInstant(ZoneId.systemDefault())
                 .format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
         } catch (_: Exception) { "Time TBD" }
     }
+    val awayStatus = store.teamClassifications(game.id, game.away)
+    val homeStatus = store.teamClassifications(game.id, game.home)
     Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -269,35 +317,129 @@ private fun GameCard(game: Game, store: LocalStore, onChanged: () -> Unit) {
                 }
                 Text("NHL", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
-            Spacer(Modifier.height(13.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
-                ClassificationButton("SKIP", "SKIP", Muted, selected, Modifier.weight(1f)) { toggle("SKIP", selected) { selected = it; store.setClassifications(game.id, it); onChanged() } }
-                ClassificationButton("ASSISTS", "ASSISTS", Green, selected, Modifier.weight(1f)) { toggle("ASSISTS", selected) { selected = it; store.setClassifications(game.id, it); onChanged() } }
-                ClassificationButton("LINES", "LINE COMBOS", Gold, selected, Modifier.weight(1f)) { toggle("LINE COMBOS", selected) { selected = it; store.setClassifications(game.id, it); onChanged() } }
+            Spacer(Modifier.height(10.dp))
+            if (!showOnlyActiveTeams || SKIP !in awayStatus) {
+                TeamClassificationRow(game.id, game.away, "vs ${game.home}", store, onChanged)
+            }
+            if (!showOnlyActiveTeams || SKIP !in homeStatus) {
+                if (!showOnlyActiveTeams || SKIP !in awayStatus) Spacer(Modifier.height(9.dp))
+                TeamClassificationRow(game.id, game.home, "vs ${game.away}", store, onChanged)
             }
         }
     }
 }
 
-private fun toggle(value: String, current: Set<String>, update: (Set<String>) -> Unit) {
-    val next = if (value in current) current - value else if (value == "SKIP") setOf("SKIP") else (current - "SKIP") + value
+@Composable
+private fun TeamClassificationRow(
+    gameId: String,
+    team: String,
+    opponentLabel: String,
+    store: LocalStore,
+    onChanged: () -> Unit
+) {
+    var selected by remember(gameId, team) { mutableStateOf(store.teamClassifications(gameId, team)) }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(team, color = Ice, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.width(7.dp))
+            Text(opponentLabel, color = Muted, fontSize = 10.sp)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            ClassificationButton("SKIP", SKIP, SkipRed, selected, Modifier.weight(1f)) {
+                updateClassification(SKIP, selected) { next ->
+                    selected = next
+                    store.setTeamClassifications(gameId, team, next)
+                    onChanged()
+                }
+            }
+            ClassificationButton("ASSISTS", ASSISTS, Green, selected, Modifier.weight(1f)) {
+                updateClassification(ASSISTS, selected) { next ->
+                    selected = next
+                    store.setTeamClassifications(gameId, team, next)
+                    onChanged()
+                }
+            }
+            ClassificationButton("LINES", LINES, Gold, selected, Modifier.weight(1f)) {
+                updateClassification(LINES, selected) { next ->
+                    selected = next
+                    store.setTeamClassifications(gameId, team, next)
+                    onChanged()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkippedTeamCard(skipped: SkippedTeam, store: LocalStore, onChanged: () -> Unit) {
+    var selected by remember(skipped.gameId, skipped.team) {
+        mutableStateOf(store.teamClassifications(skipped.gameId, skipped.team))
+    }
+    Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(skipped.team, color = Ice, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("vs ${skipped.opponent}", color = Muted, fontSize = 10.sp)
+                }
+                Surface(color = SkipRed.copy(alpha = .18f), shape = RoundedCornerShape(50)) {
+                    Text("SKIPPED", color = SkipRed, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                ClassificationButton("UNSKIP", SKIP, SkipRed, selected, Modifier.weight(1f)) {
+                    val next = emptySet<String>()
+                    selected = next
+                    store.setTeamClassifications(skipped.gameId, skipped.team, next)
+                    onChanged()
+                }
+                ClassificationButton("ASSISTS", ASSISTS, Green, selected, Modifier.weight(1f)) {
+                    updateClassification(ASSISTS, selected) { next ->
+                        selected = next
+                        store.setTeamClassifications(skipped.gameId, skipped.team, next)
+                        onChanged()
+                    }
+                }
+                ClassificationButton("LINES", LINES, Gold, selected, Modifier.weight(1f)) {
+                    updateClassification(LINES, selected) { next ->
+                        selected = next
+                        store.setTeamClassifications(skipped.gameId, skipped.team, next)
+                        onChanged()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun updateClassification(value: String, current: Set<String>, update: (Set<String>) -> Unit) {
+    val next = if (value in current) current - value
+    else if (value == SKIP) setOf(SKIP)
+    else (current - SKIP) + value
     update(next)
 }
 
 @Composable
 private fun ClassificationButton(
-    label: String, value: String, color: Color, selected: Set<String>,
-    modifier: Modifier = Modifier, onClick: () -> Unit
+    label: String,
+    value: String,
+    color: Color,
+    selected: Set<String>,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
     val active = value in selected
     Surface(
-        modifier = modifier.height(38.dp).clickable(onClick = onClick),
+        modifier = modifier.height(36.dp).clickable(onClick = onClick),
         color = if (active) color else Panel2,
-        shape = RoundedCornerShape(9.dp),
-        border = if (active) null else androidx.compose.foundation.BorderStroke(1.dp, color.copy(alpha = .55f))
+        shape = RoundedCornerShape(8.dp),
+        border = if (active) null else BorderStroke(1.dp, color.copy(alpha = .65f))
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(label, color = if (active) Navy else Ice, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+            Text(label, color = if (active) Navy else Ice, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
 }
@@ -411,7 +553,7 @@ private fun SummaryTile(label: String, value: Double, modifier: Modifier = Modif
 
 private fun pnlColor(value: Double) = when {
     value > 0 -> Green
-    value < 0 -> Red
+    value < 0 -> SkipRed
     else -> Ice
 }
 
@@ -437,18 +579,18 @@ private fun fetchGames(date: LocalDate): List<Game> {
         for (i in 0 until weeks.length()) {
             val day = weeks.optJSONObject(i) ?: continue
             if (day.optString("date") != date.toString()) continue
-            val games = day.optJSONArray("games") ?: JSONArray()
+            val dayGames = day.optJSONArray("games") ?: JSONArray()
             val result = mutableListOf<Game>()
-            for (j in 0 until games.length()) {
-                val g = games.optJSONObject(j) ?: continue
-                val away = g.optJSONObject("awayTeam") ?: JSONObject()
-                val home = g.optJSONObject("homeTeam") ?: JSONObject()
+            for (j in 0 until dayGames.length()) {
+                val gameJson = dayGames.optJSONObject(j) ?: continue
+                val away = gameJson.optJSONObject("awayTeam") ?: JSONObject()
+                val home = gameJson.optJSONObject("homeTeam") ?: JSONObject()
                 result += Game(
-                    id = g.optString("id", "${date}_$j"),
+                    id = gameJson.optString("id", "${date}_$j"),
                     away = away.optString("abbrev", "AWAY"),
                     home = home.optString("abbrev", "HOME"),
-                    startUtc = g.optString("startTimeUTC", ""),
-                    state = g.optString("gameState", "SCHEDULED")
+                    startUtc = gameJson.optString("startTimeUTC", ""),
+                    state = gameJson.optString("gameState", "SCHEDULED")
                 )
             }
             return result
