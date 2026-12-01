@@ -1,0 +1,460 @@
+package com.puckplanner
+
+import android.os.Bundle
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SportsHockey
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val Navy = Color(0xFF101C2B)
+private val Panel = Color(0xFF1B2B3D)
+private val Panel2 = Color(0xFF26394D)
+private val Ice = Color(0xFFEAF1F7)
+private val Muted = Color(0xFF9DB0C3)
+private val Green = Color(0xFF23A47A)
+private val Gold = Color(0xFFE0A33A)
+private val Red = Color(0xFFE06A6A)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { PuckPlannerApp(applicationContext) }
+    }
+}
+
+data class Game(
+    val id: String,
+    val away: String,
+    val home: String,
+    val startUtc: String,
+    val state: String
+)
+
+private class LocalStore(context: Context) {
+    private val prefs = context.getSharedPreferences("puck_planner", Context.MODE_PRIVATE)
+
+    fun classifications(gameId: String): Set<String> =
+        prefs.getStringSet("game_$gameId", emptySet())?.toSet() ?: emptySet()
+
+    fun setClassifications(gameId: String, values: Set<String>) {
+        prefs.edit().putStringSet("game_$gameId", values.toSet()).apply()
+    }
+
+    fun profit(date: String): String = prefs.getString("profit_$date", "") ?: ""
+
+    fun setProfit(date: String, value: String) {
+        prefs.edit().putString("profit_$date", value).apply()
+    }
+
+    fun allProfitEntries(): Map<String, Double> {
+        return prefs.all.mapNotNull { (key, value) ->
+            if (key.startsWith("profit_")) {
+                val amount = (value as? String)?.toDoubleOrNull()
+                if (amount != null) key.removePrefix("profit_") to amount else null
+            } else null
+        }.toMap()
+    }
+}
+
+@Composable
+private fun PuckPlannerApp(context: Context) {
+    val store = remember { LocalStore(context) }
+    var selectedTab by remember { mutableStateOf(0) }
+    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
+    var games by remember { mutableStateOf<List<Game>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableIntStateOf(0) }
+    var classificationsVersion by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    fun loadSchedule() {
+        scope.launch {
+            loading = true
+            error = null
+            try {
+                games = withContext(Dispatchers.IO) { fetchGames(selectedDate) }
+            } catch (e: Exception) {
+                error = e.message ?: "Couldn't load the NHL schedule."
+                games = emptyList()
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(selectedDate, refreshKey) { loadSchedule() }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Green,
+            secondary = Gold,
+            background = Navy,
+            surface = Panel,
+            onPrimary = Color.White,
+            onBackground = Ice,
+            onSurface = Ice
+        )
+    ) {
+        Scaffold(
+            containerColor = Navy,
+            bottomBar = {
+                NavigationBar(containerColor = Panel) {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Default.SportsHockey, contentDescription = null) },
+                        label = { Text("Schedule") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(Icons.Default.ShowChart, contentDescription = null) },
+                        label = { Text("Profit / Loss") }
+                    )
+                }
+            }
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
+            ) {
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("PUCK PLANNER", color = Ice, fontSize = 23.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                        Text("YOUR DAILY NHL GAME BOARD", color = Muted, fontSize = 10.sp, letterSpacing = 1.3.sp)
+                    }
+                    Icon(Icons.Default.SportsHockey, contentDescription = null, tint = Green, modifier = Modifier.size(32.dp))
+                }
+                Spacer(Modifier.height(18.dp))
+                if (selectedTab == 0) {
+                    ScheduleScreen(
+                        date = selectedDate,
+                        onDateChange = { selectedDate = it },
+                        games = games,
+                        loading = loading,
+                        error = error,
+                        onRefresh = { refreshKey++ },
+                        store = store,
+                        onClassificationChanged = { classificationsVersion++ },
+                        version = classificationsVersion
+                    )
+                } else {
+                    ProfitScreen(date = selectedDate, onDateChange = { selectedDate = it }, store = store)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleScreen(
+    date: LocalDate,
+    onDateChange: (LocalDate) -> Unit,
+    games: List<Game>,
+    loading: Boolean,
+    error: String?,
+    onRefresh: () -> Unit,
+    store: LocalStore,
+    onClassificationChanged: () -> Unit,
+    version: Int
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { onDateChange(date.minusDays(1)) }) { Text("‹", color = Ice, fontSize = 30.sp) }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(date.format(DateTimeFormatter.ofPattern("EEEE", Locale.US)).uppercase(), color = Muted, fontSize = 10.sp, letterSpacing = 1.5.sp)
+                Text(date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)), color = Ice, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+            IconButton(onClick = { onDateChange(date.plusDays(1)) }) { Text("›", color = Ice, fontSize = 30.sp) }
+            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Green) }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            LegendChip("SKIP", Muted)
+            LegendChip("ASSISTS", Green)
+            LegendChip("LINE COMBOS", Gold)
+        }
+        Spacer(Modifier.height(12.dp))
+        when {
+            loading -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Green)
+            }
+            error != null -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Schedule unavailable", color = Ice, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(error, color = Muted, fontSize = 12.sp)
+                    TextButton(onClick = onRefresh) { Text("Try again", color = Green) }
+                }
+            }
+            games.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text("No NHL games scheduled for this date.", color = Muted)
+            }
+            else -> LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 18.dp)
+            ) {
+                item {
+                    Text("${games.size} GAMES", color = Muted, fontSize = 11.sp, letterSpacing = 1.4.sp)
+                }
+                items(games, key = { it.id }) { game ->
+                    key(version) {
+                        GameCard(game, store, onClassificationChanged)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendChip(label: String, color: Color) {
+    Surface(color = Panel2, shape = RoundedCornerShape(50)) {
+        Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(6.dp).background(color, RoundedCornerShape(50)))
+            Spacer(Modifier.width(5.dp))
+            Text(label, color = Ice, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun GameCard(game: Game, store: LocalStore, onChanged: () -> Unit) {
+    var selected by remember(game.id) { mutableStateOf(store.classifications(game.id)) }
+    val timeText = remember(game.startUtc) {
+        try {
+            OffsetDateTime.parse(game.startUtc).atZoneSameInstant(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+        } catch (_: Exception) { "Time TBD" }
+    }
+    Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${game.away}  @  ${game.home}", color = Ice, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("$timeText  •  ${game.state.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }}", color = Muted, fontSize = 11.sp)
+                }
+                Text("NHL", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(13.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                ClassificationButton("SKIP", "SKIP", Muted, selected, Modifier.weight(1f)) { toggle("SKIP", selected) { selected = it; store.setClassifications(game.id, it); onChanged() } }
+                ClassificationButton("ASSISTS", "ASSISTS", Green, selected, Modifier.weight(1f)) { toggle("ASSISTS", selected) { selected = it; store.setClassifications(game.id, it); onChanged() } }
+                ClassificationButton("LINES", "LINE COMBOS", Gold, selected, Modifier.weight(1f)) { toggle("LINE COMBOS", selected) { selected = it; store.setClassifications(game.id, it); onChanged() } }
+            }
+        }
+    }
+}
+
+private fun toggle(value: String, current: Set<String>, update: (Set<String>) -> Unit) {
+    val next = if (value in current) current - value else if (value == "SKIP") setOf("SKIP") else (current - "SKIP") + value
+    update(next)
+}
+
+@Composable
+private fun ClassificationButton(
+    label: String, value: String, color: Color, selected: Set<String>,
+    modifier: Modifier = Modifier, onClick: () -> Unit
+) {
+    val active = value in selected
+    Surface(
+        modifier = modifier.height(38.dp).clickable(onClick = onClick),
+        color = if (active) color else Panel2,
+        shape = RoundedCornerShape(9.dp),
+        border = if (active) null else androidx.compose.foundation.BorderStroke(1.dp, color.copy(alpha = .55f))
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(label, color = if (active) Navy else Ice, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+        }
+    }
+}
+
+@Composable
+private fun ProfitScreen(date: LocalDate, onDateChange: (LocalDate) -> Unit, store: LocalStore) {
+    var amount by remember(date) { mutableStateOf(store.profit(date.toString())) }
+    var editText by remember(date) { mutableStateOf(amount) }
+    val entries = remember(date, amount) { store.allProfitEntries() }
+    val total = entries.values.sum()
+    val monthTotal = entries.filterKeys { it.startsWith(date.toString().take(7)) }.values.sum()
+    val yearTotal = entries.filterKeys { it.startsWith(date.year.toString()) }.values.sum()
+
+    Column(Modifier.fillMaxSize()) {
+        Text("PROFIT & LOSS", color = Ice, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Text("MANUAL DAILY RESULT", color = Muted, fontSize = 10.sp, letterSpacing = 1.2.sp)
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { onDateChange(date.minusDays(1)) }) { Text("‹", color = Ice, fontSize = 30.sp) }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("SELECTED DAY", color = Muted, fontSize = 10.sp)
+                Text(date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)), color = Ice, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+            IconButton(onClick = { onDateChange(date.plusDays(1)) }) { Text("›", color = Ice, fontSize = 30.sp) }
+        }
+        Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("DAILY PROFIT / LOSS", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                Spacer(Modifier.height(5.dp))
+                Text(formatMoney(amount.toDoubleOrNull() ?: 0.0), color = pnlColor(amount.toDoubleOrNull() ?: 0.0), fontSize = 30.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Enter daily net amount ($)") },
+                    placeholder = { Text("e.g. 42.50 or -18.00") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Ice, unfocusedTextColor = Ice,
+                        focusedBorderColor = Green, unfocusedBorderColor = Muted,
+                        focusedLabelColor = Green, unfocusedLabelColor = Muted,
+                        cursorColor = Green
+                    )
+                )
+                Spacer(Modifier.height(9.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val clean = editText.trim()
+                            val parsed = clean.toDoubleOrNull()
+                            if (clean.isEmpty() || parsed != null) {
+                                store.setProfit(date.toString(), clean)
+                                amount = clean
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Green),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Save day", color = Navy, fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = {
+                            editText = ""
+                            amount = ""
+                            store.setProfit(date.toString(), "")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Clear", color = Ice) }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SummaryTile("ALL TIME", total, Modifier.weight(1f))
+            SummaryTile("THIS MONTH", monthTotal, Modifier.weight(1f))
+            SummaryTile("THIS YEAR", yearTotal, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("DAILY HISTORY", color = Ice, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.sp)
+        Spacer(Modifier.height(8.dp))
+        val history = entries.toList().sortedByDescending { it.first }
+        if (history.isEmpty()) {
+            Text("Your saved daily results will appear here.", color = Muted, fontSize = 12.sp)
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                items(history) { (day, value) ->
+                    Surface(color = Panel, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().clickable {
+                        onDateChange(LocalDate.parse(day))
+                    }) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(day, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text(formatMoney(value), color = pnlColor(value), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryTile(label: String, value: Double, modifier: Modifier = Modifier) {
+    Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = modifier) {
+        Column(Modifier.padding(10.dp)) {
+            Text(label, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(formatMoney(value), color = pnlColor(value), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+        }
+    }
+}
+
+private fun pnlColor(value: Double) = when {
+    value > 0 -> Green
+    value < 0 -> Red
+    else -> Ice
+}
+
+private fun formatMoney(value: Double): String {
+    val sign = if (value > 0) "+" else if (value < 0) "−" else ""
+    return sign + "$" + String.format(Locale.US, "%.2f", kotlin.math.abs(value))
+}
+
+private fun fetchGames(date: LocalDate): List<Game> {
+    val url = URL("https://api-web.nhle.com/v1/schedule/$date")
+    val connection = (url.openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15000
+        readTimeout = 15000
+        setRequestProperty("User-Agent", "PuckPlanner-Android/1.0")
+    }
+    try {
+        val code = connection.responseCode
+        if (code !in 200..299) throw IllegalStateException("NHL schedule service returned HTTP $code.")
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        val root = JSONObject(body)
+        val weeks = root.optJSONArray("gameWeek") ?: JSONArray()
+        for (i in 0 until weeks.length()) {
+            val day = weeks.optJSONObject(i) ?: continue
+            if (day.optString("date") != date.toString()) continue
+            val games = day.optJSONArray("games") ?: JSONArray()
+            val result = mutableListOf<Game>()
+            for (j in 0 until games.length()) {
+                val g = games.optJSONObject(j) ?: continue
+                val away = g.optJSONObject("awayTeam") ?: JSONObject()
+                val home = g.optJSONObject("homeTeam") ?: JSONObject()
+                result += Game(
+                    id = g.optString("id", "${date}_$j"),
+                    away = away.optString("abbrev", "AWAY"),
+                    home = home.optString("abbrev", "HOME"),
+                    startUtc = g.optString("startTimeUTC", ""),
+                    state = g.optString("gameState", "SCHEDULED")
+                )
+            }
+            return result
+        }
+        return emptyList()
+    } finally {
+        connection.disconnect()
+    }
+}
