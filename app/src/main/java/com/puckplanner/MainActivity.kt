@@ -2,7 +2,11 @@ package com.puckplanner
 
 import android.os.Bundle
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
@@ -272,6 +276,16 @@ private fun StartingGoaliesScreen() {
             Text("Auto-refresh: 5 min", color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(8.dp))
+        TextButton(onClick = {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.dailyfaceoff.com/starting-goalies"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                pageStatus = "Couldn't open your browser."
+            }
+        }, modifier = Modifier.align(Alignment.End)) {
+            Text("OPEN IN BROWSER", color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
         Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxSize()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -285,6 +299,22 @@ private fun StartingGoaliesScreen() {
                         settings.allowContentAccess = false
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         settings.safeBrowsingEnabled = true
+                        // Use a regular mobile Chrome identity instead of Android WebView's
+                        // default "wv" user agent, which some modern sites handle poorly.
+                        settings.userAgentString =
+                            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                if (newProgress >= 100) {
+                                    loadingPage = false
+                                    pageStatus = "Updated " +
+                                        LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+                                }
+                            }
+                        }
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                 loadingPage = true
@@ -304,7 +334,18 @@ private fun StartingGoaliesScreen() {
                             ) {
                                 if (request?.isForMainFrame == true) {
                                     loadingPage = false
-                                    pageStatus = "Couldn't load Daily Faceoff. Tap refresh to try again."
+                                    pageStatus = "Daily Faceoff couldn't load here. Try Open in Browser."
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: android.webkit.WebResourceResponse?
+                            ) {
+                                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                    loadingPage = false
+                                    pageStatus = "Daily Faceoff returned an error. Try Open in Browser."
                                 }
                             }
                         }
@@ -313,6 +354,17 @@ private fun StartingGoaliesScreen() {
                     }
                 }
             )
+        }
+    }
+
+    // A stalled embedded page should not leave a spinner running forever.
+    LaunchedEffect(pageView, loadingPage) {
+        if (pageView != null && loadingPage) {
+            delay(25_000L)
+            if (loadingPage) {
+                loadingPage = false
+                pageStatus = "Daily Faceoff is taking too long to load. Try Open in Browser."
+            }
         }
     }
 
