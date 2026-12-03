@@ -1,4 +1,3 @@
-
 name: Build Android APK
 
 on:
@@ -22,6 +21,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      # Keep the generated debug signing key between builds so future APKs
+      # can be installed as updates without changing their signing certificate.
+      - name: Cache Android debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: puck-planner-debug-signing-key-v1
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
