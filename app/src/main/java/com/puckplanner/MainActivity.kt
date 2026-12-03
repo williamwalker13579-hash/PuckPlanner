@@ -30,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -460,7 +461,7 @@ private fun LegendChip(label: String, color: Color) {
 }
 
 @Composable
-private fun TeamLogo(abbrev: String, size: Int = 38) {
+private fun TeamLogo(abbrev: String, size: Int = 42) {
     val context = LocalContext.current
     val request = remember(abbrev) {
         ImageRequest.Builder(context)
@@ -469,7 +470,26 @@ private fun TeamLogo(abbrev: String, size: Int = 38) {
             .crossfade(true)
             .build()
     }
-    AsyncImage(model = request, contentDescription = "${abbrev} logo", modifier = Modifier.size(size.dp))
+    AsyncImage(
+        model = request,
+        contentDescription = "${abbrev} logo",
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.size(size.dp)
+    )
+}
+
+@Composable
+private fun TeamLogoBadge(abbrev: String, badgeSize: Int = 48) {
+    Surface(
+        color = Panel2,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+        modifier = Modifier.size(badgeSize.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            TeamLogo(abbrev, (badgeSize - 12).coerceAtLeast(24))
+        }
+    }
 }
 
 @Composable
@@ -483,13 +503,14 @@ private fun GameCard(game: Game, store: LocalStore, onChanged: () -> Unit, showO
     Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TeamLogo(game.away, 34)
-                Spacer(Modifier.width(8.dp))
+                TeamLogoBadge(game.away, 56)
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("${game.away}  @  ${game.home}", color = Ice, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                     Text("$timeText  •  ${game.state.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }}", color = Muted, fontSize = 11.sp)
                 }
-                TeamLogo(game.home, 34)
+                Spacer(Modifier.width(10.dp))
+                TeamLogoBadge(game.home, 56)
             }
             Spacer(Modifier.height(10.dp))
             if (!showOnlyActiveTeams || SKIP !in awayStatus) TeamClassificationRow(game.id, game.away, "vs ${game.home}", store, onChanged)
@@ -506,8 +527,8 @@ private fun TeamClassificationRow(gameId: String, team: String, opponentLabel: S
     var selected by remember(gameId, team) { mutableStateOf(store.teamClassifications(gameId, team)) }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TeamLogo(team, 24); Spacer(Modifier.width(7.dp))
-            Text(team, color = Ice, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            TeamLogoBadge(team, 42); Spacer(Modifier.width(10.dp))
+            Text(team, color = Ice, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.width(7.dp)); Text(opponentLabel, color = Muted, fontSize = 10.sp)
         }
         Spacer(Modifier.height(6.dp))
@@ -531,7 +552,7 @@ private fun SkippedTeamCard(skipped: SkippedTeam, store: LocalStore, onChanged: 
     Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TeamLogo(skipped.team, 30)
+                TeamLogoBadge(skipped.team, 48)
                 Column(Modifier.weight(1f)) {
                     Text(skipped.team, color = Ice, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
                     Text("vs ${skipped.opponent}", color = Muted, fontSize = 10.sp)
@@ -715,7 +736,7 @@ private fun AmountEditor(
     Surface(color = Panel, shape = RoundedCornerShape(11.dp), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (logo != null) {
-                TeamLogo(logo, 34); Spacer(Modifier.width(8.dp))
+                TeamLogoBadge(logo, 46); Spacer(Modifier.width(10.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(title, color = Ice, fontSize = 12.sp, fontWeight = FontWeight.Bold)
