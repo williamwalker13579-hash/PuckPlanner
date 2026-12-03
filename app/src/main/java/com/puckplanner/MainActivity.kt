@@ -2,6 +2,11 @@ package com.puckplanner
 
 import android.os.Bundle
 import android.content.Context
+import android.annotation.SuppressLint
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -29,14 +34,17 @@ import coil.compose.AsyncImage
 import coil.decode.SvgDecoder
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -198,6 +206,9 @@ private fun PuckPlannerApp(context: Context) {
                     NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 },
                         icon = { Icon(Icons.Default.ShowChart, contentDescription = null) },
                         label = { Text("Profit / Loss") })
+                    NavigationBarItem(selected = selectedTab == 2, onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Default.SportsHockey, contentDescription = null) },
+                        label = { Text("Goalies") })
                 }
             }
         ) { padding ->
@@ -211,19 +222,114 @@ private fun PuckPlannerApp(context: Context) {
                     Icon(Icons.Default.SportsHockey, contentDescription = null, tint = Green, modifier = Modifier.size(32.dp))
                 }
                 Spacer(Modifier.height(18.dp))
-                if (selectedTab == 0) {
-                    ScheduleScreen(
+                when (selectedTab) {
+                    0 -> ScheduleScreen(
                         date = selectedDate, onDateChange = { selectedDate = it }, games = games,
                         loading = loading, error = error, onRefresh = { refreshKey++ }, store = store,
                         onClassificationChanged = { classificationsVersion++ }, version = classificationsVersion
                     )
-                } else {
-                    key(profitVersion) {
+                    1 -> key(profitVersion) {
                         ProfitScreen(date = selectedDate, onDateChange = { selectedDate = it }, store = store,
                             onSaved = { profitVersion++ })
                     }
+                    else -> StartingGoaliesScreen()
                 }
             }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun StartingGoaliesScreen() {
+    val context = LocalContext.current
+    var pageView by remember { mutableStateOf<WebView?>(null) }
+    var loadingPage by remember { mutableStateOf(true) }
+    var pageStatus by remember { mutableStateOf("Loading Daily Faceoff…") }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("PROJECTED STARTING GOALIES", color = Ice, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = .8.sp)
+                Text("Daily Faceoff • live projection board", color = Muted, fontSize = 10.sp)
+            }
+            IconButton(onClick = {
+                pageStatus = "Refreshing Daily Faceoff…"
+                loadingPage = true
+                pageView?.reload()
+            }) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh goalies", tint = Green)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (loadingPage) {
+                CircularProgressIndicator(color = Green, modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(7.dp))
+            }
+            Text(pageStatus, color = Muted, fontSize = 10.sp)
+            Spacer(Modifier.weight(1f))
+            Text("Auto-refresh: 5 min", color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(8.dp))
+        Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxSize()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.rgb(16, 28, 43))
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.loadsImagesAutomatically = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.safeBrowsingEnabled = true
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                loadingPage = true
+                                pageStatus = "Loading Daily Faceoff…"
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                loadingPage = false
+                                pageStatus = "Last refreshed at " +
+                                    LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: android.webkit.WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    loadingPage = false
+                                    pageStatus = "Couldn't load Daily Faceoff. Tap refresh to try again."
+                                }
+                            }
+                        }
+                        pageView = this
+                        loadUrl("https://www.dailyfaceoff.com/starting-goalies")
+                    }
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(pageView) {
+        val view = pageView ?: return@LaunchedEffect
+        while (true) {
+            delay(5 * 60 * 1000L)
+            loadingPage = true
+            pageStatus = "Checking for goalie changes…"
+            view.reload()
+        }
+    }
+
+    DisposableEffect(pageView) {
+        onDispose {
+            pageView?.stopLoading()
+            pageView?.destroy()
         }
     }
 }
